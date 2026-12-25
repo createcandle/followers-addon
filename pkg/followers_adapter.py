@@ -114,7 +114,11 @@ class FollowersDevice(Device):
 
     def regenerate_properties(self):
         added_level_property = False
-        for unique_id in self.adapter.api_handler.persistent_data['variables'].keys():
+        # Remove properties of variables that no longer exist
+        for property_id in list(self.properties.keys()):
+            if property_id not in self.adapter.api_handler.persistent_data['variables']:
+                del self.properties[property_id]
+        for unique_id in list(self.adapter.api_handler.persistent_data['variables'].keys()):
             try:
             
                 if self.DEBUG:
@@ -123,6 +127,7 @@ class FollowersDevice(Device):
                 description = {
                         'title': str(self.adapter.api_handler.persistent_data['variables'][unique_id]['name'])[:32],
                         'type': 'number',
+                        'multipleOf':1
                     }
                 
                 if (self.adapter.api_handler.persistent_data['variables'][unique_id]['type'] == 'range' or \
@@ -155,13 +160,14 @@ class FollowersDevice(Device):
                                     description,
                                     self.adapter.api_handler.persistent_data['variables'][unique_id]['value'])
                 
-                if self.DEBUG:
-                    print("device: calling self.adapter.handle_device_added")
-                self.adapter.handle_device_added(self)
                 
             except Exception as ex:
                 if self.DEBUG:
                     print("device: caught error in regenerate_properties " + str(ex))
+
+        if self.DEBUG:
+            print("device: calling self.adapter.handle_device_added")
+        self.adapter.handle_device_added(self)
         
 
 

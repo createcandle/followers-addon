@@ -102,6 +102,7 @@ class FollowersAPIHandler(APIHandler):
 
         self.should_save = False
         self.initial_connection_made = False
+        self.clock_running = False
 
         self.websockets = {}
         self.websocket_threads = {}
@@ -109,12 +110,6 @@ class FollowersAPIHandler(APIHandler):
         self.greyscale = False;
         self.screensaver_scroll = True
 
-
-        # LOAD CONFIG
-        try:
-            self.add_from_config()
-        except Exception as ex:
-            print("caught error loading config: " + str(ex))
 
         #self.DEBUG = False
 
@@ -138,8 +133,9 @@ class FollowersAPIHandler(APIHandler):
         try:
             self.persistence_file_path = os.path.join(self.user_profile['dataDir'], self.addon_name, 'persistence.json')
             #print("self.persistence_file_path: ", self.persistence_file_path)
-            if not os.path.isdir(self.persistence_file_path):
-                os.mkdir(self.persistence_file_path)
+            persistence_folder = os.path.dirname(self.persistence_file_path)
+            if not os.path.isdir(persistence_folder):
+                os.makedirs(persistence_folder, exist_ok=True)
         except:
             try:
                 if self.DEBUG:
@@ -149,6 +145,12 @@ class FollowersAPIHandler(APIHandler):
                 if self.DEBUG:
                     print("Double error making persistence file path")
                 self.persistence_file_path = "/home/pi/.webthings/data/" + self.addon_name + "/persistence.json"
+
+        try:
+            os.makedirs(os.path.dirname(self.persistence_file_path), exist_ok=True)
+        except Exception as ex:
+            if self.DEBUG:
+                print("Could not create persistence directory: " + str(ex))
 
         if self.DEBUG:
             print("Current working directory: " + str(os.getcwd()))
@@ -210,6 +212,12 @@ class FollowersAPIHandler(APIHandler):
         if len(str(self.persistent_data['websocket_port'])) == 0:
            self.persistent_data['websocket_port'] = 8080
 
+
+        # LOAD CONFIG (now that self.persistent_data exists, so settings can be stored in it)
+        try:
+            self.add_from_config()
+        except Exception as ex:
+            print("caught error loading config: " + str(ex))
 
         self.api_server = 'http://' + str(self.persistent_data['websocket_host']) + ':' + str(self.persistent_data['websocket_port'])
 
@@ -275,6 +283,7 @@ class FollowersAPIHandler(APIHandler):
                 t = threading.Thread(target=self.clock)
                 t.daemon = True
                 t.start()
+                self.clock_running = True
         except:
             print("Error starting the clock thread")
 
@@ -295,6 +304,7 @@ class FollowersAPIHandler(APIHandler):
     # Read the settings from the add-on settings page
     def add_from_config(self):
         """Attempt to read config data."""
+        config = None
         try:
             database = Database(self.addon_name)
             if not database.open():
@@ -307,6 +317,7 @@ class FollowersAPIHandler(APIHandler):
         except Exception as ex:
             print("Error! Failed to open settings database: " + str(ex))
             self.close_proxy()
+            return
 
         if not config:
             print("Error loading config from database")
@@ -334,7 +345,7 @@ class FollowersAPIHandler(APIHandler):
                     self.persistent_data['websocket_host'] = str(config['Websocket host'])
 
             if 'Websocket port' in config:
-                if len(str(config['Host name'])) > 1:
+                if len(str(config['Websocket port'])) > 1:
                     self.persistent_data['websocket_port'] = int(config['Websocket port'])
 
             if 'Show screensaver in black and white' in config:
@@ -376,6 +387,7 @@ class FollowersAPIHandler(APIHandler):
         previous_action_times_count = 0
         #previous_injection_time = time.time()
         enabled_count = len(self.persistent_data['items'])
+        last_connection_check = time.time()
 
         previous_timestamp = 0
 
@@ -408,6 +420,14 @@ class FollowersAPIHandler(APIHandler):
                                     print("clock: connect_to_all_things is done")
                                 self.ready = True
 
+                    # Try again if the controller was not ready yet, and re-open connections that were lost
+                    if time.time() - last_connection_check > 30:
+                        last_connection_check = time.time()
+                        if 'token' in self.persistent_data and len(str(self.persistent_data['token'])) > 10:
+                            if self.got_good_things_list == False:
+                                self.update_simple_things()
+                            elif self.initial_connection_made:
+                                self.connect_to_all_things()
                     if self.should_save:
                         if self.DEBUG:
                             print("clock: should_save is True")
@@ -419,7 +439,7 @@ class FollowersAPIHandler(APIHandler):
                         if 'enabled' in self.persistent_data['variables'][unique_id] and isinstance(self.persistent_data['variables'][unique_id]['enabled'],bool) and self.persistent_data['variables'][unique_id]['enabled'] == True:
                             #if self.DEBUG:
                             #    print("clock: enabled variable: ", unique_id)
-                            for index2, trigger_id in enumerate(self.persistent_data['variables'][unique_id]['triggers']):
+                            for trigger_id in self.persistent_data['variables'][unique_id]['triggers']:
                                 if 'type' in self.persistent_data['variables'][unique_id]['triggers'][trigger_id] and self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['type'] == 'time':
                                     #print("clock: checking time trigger")
                                     if 'time_delta' in self.persistent_data['variables'][unique_id]['triggers'][trigger_id] and 'time_delta_multiplier' in self.persistent_data['variables'][unique_id]['triggers'][trigger_id] and isinstance(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['time_delta'],str) and isinstance(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['time_delta_multiplier'],str):
@@ -458,11 +478,11 @@ class FollowersAPIHandler(APIHandler):
                 print("- Did the things API call.")
                 #print(str(self.things))
 
-            if hasattr(fresh_things, 'error'):
+            if isinstance(fresh_things, dict) and 'error' in fresh_things:
                 if self.DEBUG:
                     print("try_update_things: get_api returned an error.")
 
-                if fresh_things['error'] == '403':
+                if str(fresh_things['error']) == '403':
                     if self.DEBUG:
                         print("Spotted 403 error, will try to switch to https API calls")
                     self.api_server = 'https://127.0.0.1:4443'
@@ -555,7 +575,7 @@ class FollowersAPIHandler(APIHandler):
                 #    print("thing already in self.websockets: ", item['thing1'])
 
             for index, unique_id in enumerate(self.persistent_data['variables']):
-                for index2, trigger_id in enumerate(self.persistent_data['variables'][unique_id]['triggers']):
+                for trigger_id in self.persistent_data['variables'][unique_id]['triggers']:
                     if 'thing1' in self.persistent_data['variables'][unique_id]['triggers'][trigger_id] and isinstance(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['thing1'],str):
                         thing_id = str(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['thing1'])
                         if len(thing_id) > 1 and thing_id not in self.websockets.keys():
@@ -608,13 +628,7 @@ class FollowersAPIHandler(APIHandler):
             if self.DEBUG:
                 print("websocket ERROR: ", err)
 
-            if device_id in self.websockets.keys():
-                if self.DEBUG:
-                    print("will delete the websocket with device_id: ", device_id)
-                del self.websockets[device_id]
-            else:
-                if self.DEBUG:
-                    print("error, device_id not in self.websockets?: ", device_id)
+            # The connection will be removed from self.websockets once it has stopped. The clock will then create a new one.
 
 
         ws_url = 'ws://' + str(self.persistent_data['websocket_host']) + ':' + str(self.persistent_data['websocket_port']) + '/things/' + str(device_id) + '?jwt=' + str(self.persistent_data['token'])
@@ -639,7 +653,20 @@ class FollowersAPIHandler(APIHandler):
                                 subprotocols=["webthing"] # ,"webthingprotocol
                         )
 
-            self.websocket_threads[device_id] = threading.Thread(target=lambda: self.websockets[device_id].run_forever())
+            websocket_app = self.websockets[device_id]
+
+            def run_websocket():
+                try:
+                    websocket_app.run_forever()
+                except Exception as ex:
+                    if self.DEBUG:
+                        print("caught error in websocket thread: ", ex)
+                finally:
+                    # This makes it possible to connect again later
+                    if self.websockets.get(device_id) is websocket_app:
+                        del self.websockets[device_id]
+
+            self.websocket_threads[device_id] = threading.Thread(target=run_websocket)
             self.websocket_threads[device_id].daemon = True
             self.websocket_threads[device_id].start()
 
@@ -668,11 +695,11 @@ class FollowersAPIHandler(APIHandler):
                 #print("message['data'].keys(), len(message['data'].keys(): ", len(message['data'].keys()), message['data'].keys() )
                 if len(message['data'].keys()):
 
-                    message_property = str(list(message['data'].keys())[0] )
+                    message_property = str(item.get('property1'))
                     #print("message_property: ", message_property, " =?= ", str(item['property1']))
 
                     if item['enabled'] == True and str(item['thing1']) == str(message['id']):
-                        if 'data' in message.keys() and str(item['property1']) == str(message_property):
+                        if 'data' in message.keys() and message_property in message['data']:
                             if self.DEBUG:
                                 print("handle_ws_update: got relevant property!: ", str(item['property1']))
                             self.set_property_value(index, message['data'][str(message_property)])
@@ -692,18 +719,15 @@ class FollowersAPIHandler(APIHandler):
             if 'data' in message.keys() and 'enabled' in self.persistent_data['variables'][unique_id].keys():
                 #print("message['data'].keys(), len(message['data'].keys(): ", len(message['data'].keys()), message['data'].keys() )
                 if len(message['data'].keys()):
-                    message_property = str(list(message['data'].keys())[0] )
-                    if self.DEBUG:
-                        print("message_property: ", message_property)
 
                     if self.persistent_data['variables'][unique_id]['enabled'] == True:
-                        for index, trigger_id in enumerate(self.persistent_data['variables'][unique_id]['triggers']):
+                        for trigger_id in self.persistent_data['variables'][unique_id]['triggers']:
                             try:
                                 if 'thing1' in self.persistent_data['variables'][unique_id]['triggers'][trigger_id] and isinstance(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['thing1'],str):
                                     #if self.DEBUG:
                                     #    print("TRIGGER THING ID MATCH? ", str(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['thing1']), " =?= ", str(message['id']))
                                     if str(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['thing1']) == str(message['id']):
-                                        if 'data' in message.keys() and str(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['property1']) == str(message_property):
+                                        if 'data' in message.keys() and str(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['property1']) in message['data']:
                                             if self.DEBUG:
                                                 print("handle_ws_update: got relevant property for variable.  \n- unique_id,trigger_id: ", unique_id, trigger_id, "\n- thing-property: ", str(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['thing1']), str(self.persistent_data['variables'][unique_id]['triggers'][trigger_id]['property1']), "\n- message: ", message)
                                             self.update_variable(unique_id, trigger_id, message)
@@ -778,11 +802,11 @@ class FollowersAPIHandler(APIHandler):
                             try:
                                 key = list(api_put_result.keys())[0]
                                 if key == "error":
-                                    api_error_spotted += 1
+                                    self.error_counter += 1
 
                                     if self.DEBUG:
                                         print("api_put_result['error'] = " + str(api_put_result[key]))
-                                    if api_put_result[key] == 500:
+                                    if str(api_put_result[key]) == '500':
                                         if self.DEBUG:
                                             print("API PUT failed with a 500 server error.")
                                         if self.ignore_missing_properties == False:
@@ -865,21 +889,21 @@ class FollowersAPIHandler(APIHandler):
 
                 # Number filter
                 elif trigger['property1_type'] == 'integer' or trigger['property1_type'] == 'float' or trigger['property1_type'] == 'number':
-                    if trigger['number_change'] == 'happens_and_is' and str(received_value) != str(trigger['change_value']):
+                    if trigger['number_change'] == 'happens_and_is' and float(received_value) != float(trigger['change_value']):
                         if self.DEBUG:
                             print("update_variable: skipping because value was not the value of 'happens_and_is'")
                         return
-                    elif trigger['number_change'] == 'happens_and_is_not' and str(received_value) == str(trigger['change_value']):
+                    elif trigger['number_change'] == 'happens_and_is_not' and float(received_value) == float(trigger['change_value']):
                         if self.DEBUG:
                             print("update_variable: skipping because value was the value of 'happens_and_is_not'")
                         return
-                    elif trigger['number_change'] == 'happens_above' and float(received_value) < float(trigger['change_value']):
+                    elif trigger['number_change'] == 'happens_above' and float(received_value) <= float(trigger['change_value']):
                         if self.DEBUG:
-                            print("update_variable: skipping because value was below the value of 'happens_and_above'")
+                            print("update_variable: skipping because value was not above the value of 'happens_and_above'")
                         return
-                    elif trigger['number_change'] == 'happens_below' and float(received_value) > float(trigger['change_value']):
+                    elif trigger['number_change'] == 'happens_below' and float(received_value) >= float(trigger['change_value']):
                         if self.DEBUG:
-                            print("update_variable: skipping because value was above the value of 'happens_and_below'")
+                            print("update_variable: skipping because value was not below the value of 'happens_and_below'")
                         return
                     
                     if trigger['by'] == 'by_its_value':
@@ -887,9 +911,10 @@ class FollowersAPIHandler(APIHandler):
 
                 # String filter
                 elif trigger['property1_type'] == 'string' or trigger['property1_type'] == 'enum':
-                    if trigger['string_change'] == 'becomes' and str(received_value) == str(self.persistent_data['variables'][unique_id]['value']):
+                    desired_value = trigger.get('change_enum_value') if trigger['property1_type'] == 'enum' else trigger.get('change_value')
+                    if trigger['string_change'] == 'becomes' and str(received_value) != str(desired_value):
                         if self.DEBUG:
-                            print("update_variable: skipping because string was already this value, so 'becomes' does not apply")
+                            print("update_variable: skipping because the string did not become the desired value: ", desired_value)
                         return
 
             # No filters for time triggers
@@ -1061,6 +1086,17 @@ class FollowersAPIHandler(APIHandler):
                                     if len(str(fresh_token)) > 10:
                                         self.persistent_data['token'] = str(fresh_token)
                                         state = True
+                                        self.save_persistent_data()
+                                        # Start the internal clock if it is not running yet,
+                                        # so time triggers and thing connections start working.
+                                        if not self.clock_running:
+                                            try:
+                                                t = threading.Thread(target=self.clock)
+                                                t.daemon = True
+                                                t.start()
+                                                self.clock_running = True
+                                            except Exception as ex:
+                                                print("Error starting the clock thread: " + str(ex))
 
                             # Check if a token is present
                             token = True
@@ -1102,6 +1138,7 @@ class FollowersAPIHandler(APIHandler):
                         try:
                             if 'items' in request.body:
                                 self.persistent_data['items'] = request.body['items']
+                                self.should_save = True
 
                                 self.update_simple_things()
                                 if self.got_good_things_list:
@@ -1117,13 +1154,14 @@ class FollowersAPIHandler(APIHandler):
                                                     if str(item['thing2']) == thing_id:
                                                         for thing_property_key in thing['properties']:
 
-                                                            # TODO: this is a bit strange
-                                                            if len(thing['properties'][thing_property_key]['links']) > 0:
-                                                                property_id = thing['properties'][thing_property_key]['links'][0]['href'].rsplit('/', 1)[-1]
-                                                            else:
-                                                                property_id = thing['properties'][thing_property_key]['links'][0]['forms'].rsplit('/', 1)[-1]
+                                                            property_id = None
+                                                            thing_property = thing['properties'][thing_property_key]
+                                                            if 'forms' in thing_property and len(thing_property['forms']) > 0:
+                                                                property_id = thing_property['forms'][0]['href'].rsplit('/', 1)[-1]
+                                                            elif 'links' in thing_property and len(thing_property['links']) > 0:
+                                                                property_id = thing_property['links'][0]['href'].rsplit('/', 1)[-1]
 
-                                                            if str(item['property2']) == property_id:
+                                                            if property_id != None and str(item['property2']) == property_id:
                                                                 if self.DEBUG:
                                                                     print("Property: " + str(property_id) + ", was of variable type: " + str(thing['properties'][thing_property_key]['type']))
                                                                 self.persistent_data['items'][i]['property2_type'] = str(thing['properties'][thing_property_key]['type'])
@@ -1147,6 +1185,21 @@ class FollowersAPIHandler(APIHandler):
 
                             if 'variables' in request.body:
                                 self.persistent_data['variables'] = request.body['variables']
+                                # Listen to the things that are used in the triggers
+                                if self.got_good_things_list and len(str(self.persistent_data['token'])) > 10:
+                                    self.connect_to_all_things()
+
+                                variables_thing = getattr(self.adapter, 'thing', None)
+                                if variables_thing:
+                                    properties = variables_thing.properties
+                                    if any(property_id not in self.persistent_data['variables'] for property_id in properties):
+                                        # A variable was deleted
+                                        variables_thing.regenerate_properties()
+
+                                    # The user may have manually changed the value of a variable
+                                    for unique_id, variable in self.persistent_data['variables'].items():
+                                        if unique_id in properties and isinstance(variable.get('value'), (int, float)):
+                                            properties[unique_id].update(variable['value'])
 
                             self.save_persistent_data()
 
@@ -1218,6 +1271,16 @@ class FollowersAPIHandler(APIHandler):
         self.running = False
         if self.DEBUG:
             print("Followers shutting down")
+            for websocket_app in list(self.websockets.values()):
+                try:
+                    websocket_app.close()
+                except Exception as ex:
+                    if self.DEBUG:
+                        print("caught error closing websocket: ", ex)
+
+            if self.should_save:
+                self.should_save = False
+                self.save_persistent_data()
 
 
 
@@ -1384,20 +1447,15 @@ class FollowersAPIHandler(APIHandler):
             print("Follower: Saving to persistence data store at path: " + str(self.persistence_file_path))
 
         try:
-            if not os.path.isfile(self.persistence_file_path):
-                open(self.persistence_file_path, 'a').close()
-                if self.DEBUG:
-                    print("Created an empty persistence file")
-            #else:
-            #    if self.DEBUG:
-            #        print("Persistence file existed. Will try to save to it.")
+            if self.DEBUG:
+                print("saving persistent data: " + str(self.persistent_data))
 
-
-            with open(self.persistence_file_path) as f:
-                if self.DEBUG:
-                    print("saving persistent data: " + str(self.persistent_data))
-                json.dump( self.persistent_data, open( self.persistence_file_path, 'w+' ), indent=4 )
-                return True
+            # Write to a temporary file first, so that a crash can never leave behind a half-written file
+            temporary_file_path = str(self.persistence_file_path) + '.tmp'
+            with open(temporary_file_path, 'w') as f:
+                json.dump(self.persistent_data, f, indent=4)
+            os.replace(temporary_file_path, self.persistence_file_path)
+            return True
 
         except Exception as ex:
             print("Error: could not store data in persistent store: " + str(ex) )
@@ -1442,4 +1500,4 @@ def get_int_or_float(v):
     if number_as_float == number_as_int:
         return number_as_int
     else:
-        return float( int( number_as_float * 1000) / 1000)
+        return round(number_as_float, 3)

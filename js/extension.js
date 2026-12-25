@@ -475,7 +475,7 @@
 					for (var thing in this.all_things) {
 						//console.log( this.all_things[thing] );
 
-						if (this.all_things[thing]['id'].endsWith(event['target'].value)) {
+						if ((event.target.classList.contains('extension-followers-thing1') || event.target.classList.contains('extension-followers-thing2')) && this.all_things[thing]['id'].endsWith('/' + event['target'].value)) {
 							const property_dropdown = event['target'].nextSibling;
 							const property_lists = this.get_property_lists(this.all_things[thing]['properties']);
 							try {
@@ -758,7 +758,7 @@
 			if (el_with_value) {
 				let new_value = el_with_value.value;
 
-				if (el_with_value.tagName == 'input' && el_with_value.getAttribute('type') === 'number') {
+				if (new_value != '' && el_with_value.tagName == 'INPUT' && el_with_value.getAttribute('type') === 'number') {
 					new_value = this.ensure_number(new_value);
 				}
 
@@ -849,11 +849,16 @@
 						if (this.variables[unique_id]['triggers'][trigger_id]['property1_type'] == 'string' && typeof property_description['enum'] != 'undefined' && Array.isArray(property_description['enum']) && property_description['enum'].length > 1) {
 							const enum_change_el = trigger_els[te].querySelector('.extension-followers-change_enum_value');
 							if (enum_change_el) {
+								const selected_enum_value = this.variables[unique_id]['triggers'][trigger_id]['change_enum_value'];
 								enum_change_el.innerHTML = '';
 								this.variables[unique_id]['triggers'][trigger_id]['property1_type'] = 'enum';
 								for (let ei = 0; ei < property_description['enum'].length; ei++) {
 									enum_change_el.options[enum_change_el.options.length] = new Option(property_description['enum'][ei], property_description['enum'][ei]);
 								}
+								if (property_description['enum'].indexOf(selected_enum_value) != -1) {
+									enum_change_el.value = selected_enum_value;
+								}
+								this.variables[unique_id]['triggers'][trigger_id]['change_enum_value'] = enum_change_el.value;
 							}
 						}
 					}
@@ -938,8 +943,8 @@
 		if (this.debug) {
 			console.log("followers debug: variables: turn_into_number:  provided value: ", typeof new_value, new_value);
 		}
-		var int_pattern = /^\d+$/;
-		var float_pattern = /^\d+\.?\d*$/;
+		var int_pattern = /^-?\d+$/;
+		var float_pattern = /^-?\d+\.?\d*$/;
 		if (new_value == null){
 			console.error('ensure_number: provided value was null');
 			new_value = 1;
@@ -1062,7 +1067,7 @@
 						//console.log("this.all_things[thing]['id'] = " + this.all_things[thing]['id']);
 						//console.log("items[item]['thing1'] = " + items[item]['thing1']);
 
-						if( this.all_things[thing]['id'].endsWith( items[item]['thing1'] ) ){
+						if( this.all_things[thing]['id'].endsWith( '/' + items[item]['thing1'] ) ){
 							//console.log("bingo, at thing1. Now to grab properties.");
 							const property1_dropdown = clone.querySelector('.extension-followers-property1');
 							const property_lists = this.get_property_lists(this.all_things[thing]['properties']);
@@ -1074,7 +1079,7 @@
 								property1_dropdown.options[property1_dropdown.options.length] = new Option(property_lists['property1_list'][title], property_lists['property1_system_list'][title]);
 							}
 						}
-						if( this.all_things[thing]['id'].endsWith( items[item]['thing2'] ) ){
+						if( this.all_things[thing]['id'].endsWith( '/' + items[item]['thing2'] ) ){
 							//console.log("bongo, at thing2 (" + items[item]['thing2'] + "). Now to grab properties.");
 							const property2_dropdown = clone.querySelector('.extension-followers-property2');
 							//console.log(property2_dropdown);
@@ -1147,10 +1152,16 @@
 	}
 	
 	save_new_variable(variable_name=""){
-		console.log("in save_new_variable. variable_name: ", variable_name);
+		if(this.debug){
+			console.log("in save_new_variable. variable_name: ", variable_name);
+		}
 		//let variable_name = prompt("Please give the new variable a name");
 		if(typeof variable_name == 'string'){
 			let unique_id = variable_name.replaceAll(' ', '-').replace(/[^a-zA-Z0-9]/g, '');
+			// Names with only special characters, such as names in other alphabets, still need a usable ID
+			while (unique_id.length < 3) {
+				unique_id += this.random_letter();
+			}
 			if (unique_id.length > 2) {
 				if (typeof this.variables[unique_id] != 'undefined' && this.variables[unique_id]['name'] == variable_name) {
 					alert('A variable with that name already exists');
@@ -1161,6 +1172,7 @@
 				}
 				this.variables[unique_id] = { 'enabled': false, 'unique_id': unique_id, 'going_up': true, 'name': variable_name, 'triggers': {} ,'value':0}
 				this.regenerate_variables();
+				this.save_variables();
 				
 				this.view.querySelector('#extension-followers-variables-name-dialog').close();
 
@@ -1252,7 +1264,7 @@
 					}
 					if (typeof this.variables[unique_id] != 'undefined' && typeof this.variables[unique_id]['triggers'][my_trigger_id] != 'undefined'){
 						delete this.variables[unique_id]['triggers'][my_trigger_id];
-						this.handle_variable_item_change();
+						this.save_variables();
 					}
 					property_trigger_item_el.remove();
 				})
@@ -1475,6 +1487,9 @@
 				const amount_el = document.createElement('input');
 				amount_el.setAttribute('type', 'number');
 				amount_el.setAttribute('value', '1');
+				if (typeof trigger_data['amount'] == 'number' || (typeof trigger_data['amount'] == 'string' && trigger_data['amount'] != '')) {
+					amount_el.value = trigger_data['amount'];
+				}
 				amount_el.setAttribute('placeholder', 'amount');
 				amount_el.classList.add('extension-followers-amount');
 				property_trigger_item_el.appendChild(amount_el);
@@ -1582,18 +1597,21 @@
 					clone.querySelector('.extension-followers-switch-slider').htmlFor = 'extension-variables-toggle' + this.variables_number;
 
 					enabled_checkbox_el.addEventListener('change', () => {
-						console.log("user toggled enabled state of Variable");
+						if(this.debug){
+							console.log("user toggled enabled state of Variable");
+						}
 						// using a small timeout because later code can undo enabling the variable
 						setTimeout(() => {
-							if (typeof items[unique_id]['enabled'] == 'boolean') {
+							const item_el = enabled_checkbox_el.closest('.extension-followers-item');
+							if (item_el && typeof items[unique_id] != 'undefined' && typeof items[unique_id]['enabled'] == 'boolean') {
 								if (items[unique_id]['enabled'] == true) {
-									clone.classList.add('data-extension-followers-variables-item-is-enabled');
+									item_el.classList.add('data-extension-followers-variables-item-is-enabled');
 									
 									this.regenerate_thing_properties();
 									
 								}
 								else {
-									clone.classList.remove('data-extension-followers-variables-item-is-enabled');
+									item_el.classList.remove('data-extension-followers-variables-item-is-enabled');
 								}
 							}
 						},10);
@@ -1615,7 +1633,9 @@
 					add_trigger_buttons_container_el.addEventListener('click', (event) => {
 						if (event.target.tagName == 'BUTTON') {
 							const trigger_type = event.target.getAttribute('data-extension-followers-variables-trigger');
-							console.log("clicked on add trigger button of type: ", trigger_type);
+							if(this.debug){
+								console.log("clicked on add trigger button of type: ", trigger_type);
+							}
 
 							if (typeof items[unique_id]['triggers'] == 'undefined') {
 								items[unique_id]['triggers'] = {};
@@ -1625,7 +1645,7 @@
 							while (trigger_id.length < 16) {
 								trigger_id += this.random_letter();
 							}
-							while (this.variables[unique_id]['triggers'][trigger_id] != 'undefined' && trigger_id.length < 32) {
+							while (typeof this.variables[unique_id]['triggers'][trigger_id] != 'undefined' && trigger_id.length < 32) {
 								trigger_id += this.random_letter();
 							}
 							this.variables[unique_id]['triggers'][trigger_id] = { 'trigger_id': trigger_id, 'type': trigger_type };
@@ -1713,7 +1733,7 @@
 
 
 				// Set enabled state of regenerated item
-				if (typeof items[unique_id]['enabled'] == true) {
+				if (items[unique_id]['enabled'] == true) {
 					//clone.querySelectorAll('.extension-followers-variables-enabled')[0].removeAttribute('checked');
 					clone.querySelector('.extension-followers-enabled').checked = items[unique_id]['enabled'];
 				}
@@ -2014,7 +2034,7 @@
 			}
 		})
 		.catch((err) => {
-			console.error("followers debug: variables:  caught error calling")
+			console.error("followers debug: variables:  caught error calling regenerate_thing: ", err)
 		})
 	}
 	
@@ -2059,7 +2079,7 @@
 			console.log("in update_variables_screensaver_item.  unique_id: ", unique_id);
 		}
 		if(typeof unique_id == 'string'){
-			const variable_item_el = this.view.querySelector('.extension-followers-item[data-extension-followers-variables-item-unique-id="' + unique_id + '"');
+			const variable_item_el = this.view.querySelector('.extension-followers-item[data-extension-followers-variables-item-unique-id="' + unique_id + '"]');
 			if (variable_item_el){
 				if(typeof this.variables[unique_id]['value'] == 'undefined'){
 					if(this.debug){
@@ -2144,6 +2164,7 @@
 				for(const index in things){
 					//console.log("things[index]['href']: ", things[index]['href']);
 					if(things[index]['href'] == '/things/candle-variables'){
+					found_the_thing = true;
 
 						this.view.classList.add('extension-followers-variables-thing-available');
 						//console.log("/things/candle-variables exists. Subscribing.")
